@@ -752,6 +752,45 @@ struct ktermios tty_tst_termios = {	/* for the benefit of tty drivers  */
 	.c_ospeed = 115200,
 };
 
+static int uart_can_pm_notify(struct notifier_block *nb,
+			       unsigned long event, void *dummy)
+{
+	struct device *uart_dev = NULL;
+	int ret = NOTIFY_DONE;
+	int status;
+
+	if (tty_tst && tty_tst->dev)
+		uart_dev = tty_tst->dev->parent;
+
+	if (event == PM_SUSPEND_PREPARE) {
+		if (!uart_dev) {
+			pr_err("can_uart: suspend: uart_dev is NULL\n");
+			ret = NOTIFY_BAD;
+		} else {
+			status = pm_runtime_force_suspend(uart_dev);
+			if (status) {
+				pr_err("can_uart: suspend: UART LPM failed (%d)\n", status);
+				ret = NOTIFY_BAD;
+			} else {
+				pr_info("can_uart: suspend: UART entering LPM\n");
+			}
+		}
+	} else if (event == PM_POST_SUSPEND) {
+		if (uart_dev) {
+			pm_runtime_force_resume(uart_dev);
+			pr_info("can_uart: resume: UART leaving LPM\n");
+		} else {
+			pr_err("can_uart: resume: uart_dev is NULL\n");
+		}
+	}
+
+	return ret;
+}
+
+static struct notifier_block uart_can_pm_notifier = {
+	.notifier_call = uart_can_pm_notify,
+};
+
 static int __init uart_can_init(void)
 {
  	int status = 0;
@@ -805,7 +844,17 @@ static int __init uart_can_init(void)
 			pr_info("can_uart: tty_set_ldisc succeeded\n");
 			status = tty_set_termios(tty_tst, &tty_tst_termios);
 			pr_info("can_uart: tty_set_termios returned %d\n", status);
-			return status;
+			if (status) {
+				pr_err("can_uart: tty_set_termios failed with %d\n", status);
+			} else {
+				status = register_pm_notifier(&uart_can_pm_notifier);
+				if (status) {
+					pr_err("can_uart: register_pm_notifier failed with %d\n", status);
+				} else {
+					pr_info("can_uart: PM notifier registered\n");
+					return 0;
+				}
+			}
 		} else {
 			pr_err("can_uart: tty_set_ldisc failed with %d\n", status);
 		}
@@ -814,6 +863,7 @@ static int __init uart_can_init(void)
 			tty_tst->ops->close(tty_tst, NULL);
 		tty_unlock(tty_tst);
 		tty_kclose(tty_tst);
+		tty_tst = NULL;
 	}
 	return status;
 }
@@ -821,6 +871,9 @@ static int __init uart_can_init(void)
 static void __exit uart_can_exit(void)
 {
 	pr_info("can_uart: uart_can_exit invoked!\n");
+
+	unregister_pm_notifier(&uart_can_pm_notifier);
+	pr_info("can_uart: PM notifier unregistered\n");
 
 	if(priv_data->netdev[0]) {
 		unregister_candev(priv_data->netdev[0]);
