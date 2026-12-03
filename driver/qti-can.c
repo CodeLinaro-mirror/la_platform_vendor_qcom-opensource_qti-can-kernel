@@ -909,11 +909,19 @@ static int qti_can_fd_process_rx(struct qti_can *priv_data, char *rx_buf)
 		if (rx_checksum == rx_buf[checksum_rx_len]) {
 			// add data of second spi packet frame to resp_fd
 			frame = (struct can_receive_frame *)resp->data;
-			memcpy((priv_data->fd_buffer) + CAN_FD_PACKET_SIZE + 4,
-			       frame->data, frame->dlc - CAN_FD_PACKET_DATA);
-			data = priv_data->fd_buffer;
-			resp_fd = (struct spi_miso *)data;
-			ret = qti_can_process_response(priv_data, resp_fd, 0);
+			if (frame->dlc < CAN_FD_PACKET_DATA ||
+			    frame->dlc > CAN_FD_MAX_DATA_SIZE) {
+				dev_err(&priv_data->spidev->dev,
+					"Invalid CAN-FD dlc %d in seq1 packet, dropping frame\n",
+					frame->dlc);
+				ret = -EINVAL;
+			} else {
+				memcpy((priv_data->fd_buffer) + CAN_FD_PACKET_SIZE + 4,
+				       frame->data, frame->dlc - CAN_FD_PACKET_DATA);
+				data = priv_data->fd_buffer;
+				resp_fd = (struct spi_miso *)data;
+				ret = qti_can_process_response(priv_data, resp_fd, 0);
+			}
 		} else {
 			dev_err(&priv_data->spidev->dev, "checksum validation failed\n");
 			dev_err(&priv_data->spidev->dev,
@@ -958,10 +966,20 @@ static int qti_can_process_rx(struct qti_can *priv_data, char *rx_buf)
 			resp = (struct spi_miso *)data;
 			length = resp->len + sizeof(*resp)
 					- priv_data->assembly_buffer_size;
-			if (length > 0)
+			if (length > 0) {
+				if (priv_data->assembly_buffer_size + length >
+						RX_ASSEMBLY_BUFFER_SIZE) {
+					dev_err(&priv_data->spidev->dev,
+						"Invalid reassembly length %d (have %d bytes), dropping\n",
+						length, priv_data->assembly_buffer_size);
+					priv_data->assembly_buffer_size = 0;
+					ret = -EINVAL;
+					break;
+				}
 				memcpy(priv_data->assembly_buffer +
 				       priv_data->assembly_buffer_size,
 				       rx_buf, length);
+			}
 			length_left += priv_data->assembly_buffer_size;
 			priv_data->assembly_buffer_size = 0;
 		} else {
